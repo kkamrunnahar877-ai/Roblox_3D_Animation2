@@ -44,6 +44,22 @@ describe("projectCompositionFiles", () => {
     ]);
   });
 
+  it("visits a scene once when nested mounts spell its URL differently", () => {
+    write("index.html", '<div data-composition-src="/outer.html?v=2"></div>');
+    write(
+      "outer.html",
+      '<template><div data-composition-src="scenes/take%201.html#cut"></div>' +
+        '<div data-composition-src="/scenes/take 1.html"></div></template>',
+    );
+    write("scenes/take 1.html", "<template>Take</template>");
+
+    expect(projectCompositionFiles(project)).toEqual([
+      "index.html",
+      "outer.html",
+      "scenes/take 1.html",
+    ]);
+  });
+
   it("ignores mounts in comments and scripts while finding active template content", () => {
     write(
       "index.html",

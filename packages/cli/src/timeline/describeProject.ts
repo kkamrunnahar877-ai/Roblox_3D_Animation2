@@ -1,6 +1,6 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fromEmptyFolder } from "@hyperframes/parsers/ff-binaries";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import {
   HF_AUDIO_AUTOMATION_ATTR,
   parseAutomation,
@@ -12,9 +12,11 @@ import { byStart, type ClipFact, type ClipLane } from "@hyperframes/core/clip-fa
 import { fpsToNumber, parseFpsWithDefault } from "@hyperframes/core";
 import { findSyncPartner, readLinkTiming, syncOffsetFrames } from "@hyperframes/core/media-link";
 import {
-  namesAnotherNetworkRoot,
+  isRemoteOrInlineUrl,
+  resolveCompositionSrc,
   resolveAuthoredAssetFile,
 } from "@hyperframes/parsers/asset-resolution";
+import { realFileInside } from "../utils/mountedCompositions.js";
 import { readCompositionFps } from "../utils/compositionFps.js";
 import { parseNumeric } from "@hyperframes/parsers/composition-contract";
 import {
@@ -139,9 +141,7 @@ function readLanes(el: Element): { lanes: ClipLane[]; laneError: string | null }
 /** One per document: `startCache` memoises `data-start` references across all its rows. */
 interface DocScope {
   doc: Document;
-  dir: string;
   startCache: Map<Element, number>;
-  /** Sub-composition files must stay inside the project. */
   projectDir: string;
   /** Main-timeline time of this document's local t=0: 0 for index.html, see `compositionOriginSeconds`. */
   origin: number;
@@ -362,7 +362,9 @@ async function readSubComposition(
   origin: number,
   slots: readonly HostSlot[],
 ): Promise<ClipDraft[]> {
-  const authored = resolve(parent.dir, src);
+  if (isRemoteOrInlineUrl(src)) return [];
+  const authored = resolveCompositionSrc(parent.projectDir, src);
+  if (!authored) return [];
   const file = realFileInside(parent.projectDir, authored);
   if (!file) return [];
   const relativeFile = relative(parent.projectDir, authored).split(sep).join("/");
@@ -372,11 +374,10 @@ async function readSubComposition(
   if (!root) return [];
   const scope: DocScope = {
     doc,
-    dir: dirname(file),
     startCache: new Map(),
     projectDir: parent.projectDir,
     origin,
-    file: relative(parent.projectDir, authored).split(sep).join("/"),
+    file: relativeFile,
     withProbeSlot: parent.withProbeSlot,
     measure: parent.measure,
     sourceOverrides: parent.sourceOverrides,
@@ -395,19 +396,6 @@ function cutRow(row: ClipDraft, slots: readonly HostSlot[]): ClipDraft[] {
   const mediaStart = row.mediaStart === null ? null : roundMs(row.mediaStart + skipped);
   const inside = row.inside.flatMap((inner) => cutRow(inner, slots));
   return [{ ...row, absStart: roundMs(kept.start), absEnd: roundMs(kept.end), mediaStart, inside }];
-}
-
-/** The file's real path when it is a regular file inside the project (symlinks resolved), else null. */
-function realFileInside(projectDir: string, path: string): string | null {
-  if (namesAnotherNetworkRoot(projectDir, path)) return null;
-  try {
-    const real = realpathSync(path);
-    const inside = relative(realpathSync(projectDir), real);
-    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return null;
-    return statSync(real).isFile() ? real : null;
-  } catch {
-    return null;
-  }
 }
 
 /** One flat, `absStart`-ordered list per kind holding every clip once; `children` become refs into those lists. */
@@ -507,12 +495,10 @@ async function describeProjectAt(
   const source = sourceOverrides.get(basename(indexPath)) ?? readFileSync(indexPath, "utf-8");
   const doc = new DOMParser().parseFromString(source, "text/html");
   const root = doc.querySelector("[data-composition-id]") ?? doc.body;
-  const dir = projectDir;
   const scope: DocScope = {
     doc,
-    dir,
     startCache: new Map(),
-    projectDir: dir,
+    projectDir,
     origin: 0,
     file: basename(indexPath),
     withProbeSlot: createProbeGate(PROBE_CONCURRENCY),
