@@ -1,4 +1,5 @@
 import { readMediaOffsetSeconds } from "@hyperframes/parsers/media-duration";
+import { resolveReferencedStart } from "@hyperframes/parsers/reference-resolver";
 
 /**
  * Linked clips: members sharing a `data-link` id are edited as one (a detached
@@ -36,13 +37,17 @@ function readNumber(el: AttributeReader, names: string[], fallback: number): num
   return fallback;
 }
 
-export function readLinkTiming(el: AttributeReader): LinkTiming {
+function timingAt(el: AttributeReader, start: number): LinkTiming {
   return {
-    start: readNumber(el, ["data-start"], 0),
+    start,
     duration: readNumber(el, ["data-duration"], 0),
     mediaStart: readMediaOffsetSeconds((name) => el.getAttribute(name)),
     playbackRate: readNumber(el, ["data-playback-rate"], 1),
   };
+}
+
+export function readLinkTiming(el: AttributeReader): LinkTiming {
+  return timingAt(el, readNumber(el, ["data-start"], 0));
 }
 
 /** The timing fields (`start`, `duration`, `media-start`, `playback-rate`) on which members disagree. */
@@ -174,6 +179,12 @@ interface PairableElement extends AttributeReader {
   ownerDocument: Document;
 }
 
+export function readSyncTiming(el: PairableElement): LinkTiming {
+  const start = Number(el.getAttribute("data-start"));
+  if (Number.isFinite(start)) return timingAt(el, start);
+  return timingAt(el, resolveReferencedStart(el.ownerDocument, el, new Map(), new Set()));
+}
+
 function sharedSeconds(a: LinkTiming, b: LinkTiming): number {
   return Math.min(a.start + a.duration, b.start + b.duration) - Math.max(a.start, b.start);
 }
@@ -193,10 +204,10 @@ export function findSyncPartner(el: PairableElement): Element | null {
   const tag = el.tagName.toLowerCase();
   if (!origin || (tag !== "video" && tag !== "audio")) return null;
   const partnerTag = tag === "video" ? "audio" : "video";
-  const own = readLinkTiming(el);
+  const own = readSyncTiming(el);
   let best: { el: Element; shared: number; distance: number } | null = null;
   for (const candidate of sameOriginInScope(el, partnerTag, origin)) {
-    const timing = readLinkTiming(candidate);
+    const timing = readSyncTiming(candidate);
     const shared = sharedSeconds(own, timing);
     const distance = Math.abs(timing.start - own.start);
     if (!best || shared > best.shared || (shared === best.shared && distance < best.distance)) {
